@@ -62,7 +62,7 @@ h1 small { color: var(--ink3); font-weight: 400; margin-left: 6px; }
 #ohlc { margin-left: auto; font-size: 12px; color: var(--ink2); min-height: 17px; }
 #ohlc b { color: var(--ink); font-weight: 500; margin-right: 8px; }
 #idx { display: flex; overflow-x: auto; border-bottom: 1px solid var(--line); flex: none; scrollbar-width: thin; }
-#idx button { flex: none; padding: 8px 14px; text-align: left; border-right: 1px solid var(--line); font-size: 12px; line-height: 1.45; }
+#idx > * { flex: none; padding: 8px 14px; text-align: left; border-right: 1px solid var(--line); font-size: 12px; line-height: 1.45; }
 #idx button:hover, #idx button[aria-current=true] { background: var(--pick); }
 #idx span { display: block; color: var(--ink2); }
 #idx b { font-size: 14px; font-weight: 600; margin-right: 6px; }
@@ -91,7 +91,7 @@ footer { padding: 7px 20px; border-top: 1px solid var(--line); font-size: 12px; 
   <div id="list"></div>
 </aside>
 <main>
-  <nav id="idx" aria-label="주요 지수"></nav>
+  <nav id="idx" aria-label="주요 지수"><div id="kospi" hidden><span></span><b></b><em></em></div></nav>
   <header>
     <div>
       <h1 id="name">&nbsp;</h1>
@@ -238,6 +238,25 @@ async function pollIndexes() {
     paintIndexes(); if (cur && cur.hl) paintHead();
   } catch (e) { console.error(e); }
 }
+// 코스피: MEXC 선물 현재가. 지난 봉은 웹페이지에 제공되지 않아 숫자만 보여준다
+let kospiAt = 0;
+function connectKospi() {
+  const s = new WebSocket('wss://contract.mexc.com/edge'), send = o => s.readyState === 1 && s.send(JSON.stringify(o));
+  const ping = setInterval(() => send({ method: 'ping' }), 15000);
+  s.onopen = () => send({ method: 'sub.ticker', param: { symbol: 'KOSPI_USDT' } });
+  s.onmessage = e => {
+    const m = JSON.parse(e.data), d = m.data;
+    if (m.channel !== 'push.ticker' || !(d.lastPrice > 0)) return;
+    kospiAt = Date.now();
+    const box = $('kospi'), [n, p, c] = box.children; box.hidden = false;
+    n.textContent = '코스피 · MEXC 선물'; p.textContent = fmt(d.lastPrice, 2);
+    // MEXC 등락률은 24시간 전이 아니라 한국 시간 새벽 1시(UTC+8 자정) 대비다
+    c.textContent = signed(d.riseFallRate * 100, 2) + '% 새벽 1시 대비'; c.className = cls(d.riseFallRate);
+  };
+  s.onclose = () => { clearInterval(ping); setTimeout(connectKospi, 5000); };
+}
+connectKospi();
+setInterval(() => { if (kospiAt && Date.now() - kospiAt > 60000) $('kospi').children[0].textContent = '코스피 · 연결 끊김'; }, 5000);
 const idxReady = pollIndexes();
 setInterval(pollIndexes, 10000);
 function paintHead() {
