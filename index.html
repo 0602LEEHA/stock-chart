@@ -57,10 +57,16 @@ h1 small { color: var(--ink3); font-weight: 400; margin-left: 6px; }
 #live.on::before { background: #0ca30c; }
 .bar { display: flex; align-items: center; gap: 2px; padding: 0 16px 8px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .bar button { padding: 5px 10px; border-radius: 5px; color: var(--ink2); }
-.bar button:hover { background: var(--pick); }
+.bar button:hover:not(:disabled) { background: var(--pick); } .bar button:disabled { opacity: .4; cursor: default; }
 .bar button[aria-pressed=true] { background: var(--pick); color: var(--ink); font-weight: 600; }
 #ohlc { margin-left: auto; font-size: 12px; color: var(--ink2); min-height: 17px; }
 #ohlc b { color: var(--ink); font-weight: 500; margin-right: 8px; }
+#idx { display: flex; overflow-x: auto; border-bottom: 1px solid var(--line); flex: none; scrollbar-width: thin; }
+#idx button { flex: none; padding: 8px 14px; text-align: left; border-right: 1px solid var(--line); font-size: 12px; line-height: 1.45; }
+#idx button:hover, #idx button[aria-current=true] { background: var(--pick); }
+#idx span { display: block; color: var(--ink2); }
+#idx b { font-size: 14px; font-weight: 600; margin-right: 6px; }
+#idx em { font-style: normal; }
 #wrap { position: relative; flex: 1; min-height: 0; }
 canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
 #msg { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 10px; color: var(--ink2); background: var(--bg); }
@@ -85,10 +91,11 @@ footer { padding: 7px 20px; border-top: 1px solid var(--line); font-size: 12px; 
   <div id="list"></div>
 </aside>
 <main>
+  <nav id="idx" aria-label="주요 지수"></nav>
   <header>
     <div>
       <h1 id="name">&nbsp;</h1>
-      <div class="now"><span id="price">–</span><small>USDT</small><span id="change"></span></div>
+      <div class="now"><span id="price">–</span><small id="unit">USDT</small><span id="change"></span></div>
     </div>
     <div class="right"><div id="live">연결 중</div><div id="range"></div></div>
   </header>
@@ -97,7 +104,7 @@ footer { padding: 7px 20px; border-top: 1px solid var(--line); font-size: 12px; 
     <canvas id="cv" tabindex="0" aria-label="가격 차트. 좌우 화살표로 이동, 더하기와 빼기로 확대·축소"></canvas>
     <div id="msg">불러오는 중</div>
   </div>
-  <footer>바이낸스 24시간 주식 무기한 선물 시세(USDT)입니다. 증권거래소 체결가와 조금 다를 수 있습니다. <span id="shadeNote"></span></footer>
+  <footer id="note"></footer>
 </main>
 
 <script>
@@ -105,6 +112,9 @@ footer { padding: 7px 20px; border-top: 1px solid var(--line); font-size: 12px; 
 const REST = 'https://fapi.binance.com/fapi/v1/';
 const WS = 'wss://fstream.binance.com/market/stream?streams=';
 const TFS = [['1m','1분',6e4],['5m','5분',3e5],['15m','15분',9e5],['1h','1시간',36e5],['4h','4시간',144e5],['1d','1일',864e5]];
+const HL = 'https://api.hyperliquid.xyz/info';
+const INDEXES = [['S&P 500','SP500'],['나스닥 100','XYZ100'],['코스피 200','KR200'],['닛케이 225','JP225'],['금','GOLD'],['WTI 원유','CL']]
+  .map(([name, hl]) => ({ id: 'IDX:' + hl, code: '', name, market: '지수', hl, dec: 2, price: 0, open: 0, high: 0, low: 0, el: null }));
 const MARKET = { EQUITY: '미국', KR_EQUITY: '한국', HK_EQUITY: '홍콩', CN_EQUITY: '중국', TW_EQUITY: '대만' };
 const NAMES = {
   TSLA:'테슬라',NVDA:'엔비디아',AAPL:'애플',MSFT:'마이크로소프트',GOOGL:'알파벳(구글)',AMZN:'아마존',META:'메타',AMD:'AMD',INTC:'인텔',
@@ -167,7 +177,9 @@ async function start() {
     if (!symbols.length) throw new Error('empty');
     bySym = new Map(symbols.map(s => [s.id, s]));
     buildList();
-    select(bySym.get(store.get('sym')) || bySym.get('TSLAUSDT') || symbols[0]);
+    const want = store.get('sym'), idx = INDEXES.find(x => x.id === want);
+    if (idx) await idxReady;
+    select((idx && idx.price && idx) || bySym.get(want) || bySym.get('TSLAUSDT') || symbols[0]);
   } catch (e) {
     console.error(e);
     message('시세 서버에 연결하지 못했습니다. 인터넷 연결을 확인해 주세요.', start);
@@ -195,33 +207,77 @@ function paintRow(s) {
   s.el.p.textContent = fmt(s.price, s.dec);
   s.el.c.textContent = signed(c, 2) + '%'; s.el.c.className = 'chg ' + cls(c);
 }
+/* ---------- 주요 지수 ---------- */
+function paintIndexes() {
+  const box = $('idx');
+  for (const s of INDEXES) {
+    if (!s.price) continue;             // 받은 값이 없는 지수는 숨긴다
+    if (!s.tile) {
+      const b = document.createElement('button'), n = document.createElement('span'), p = document.createElement('b'), c = document.createElement('em');
+      b.append(n, p, c); b.onclick = () => select(s); s.tile = { b, n, p, c };
+      b.setAttribute('aria-current', s === cur);
+      const next = INDEXES.slice(INDEXES.indexOf(s) + 1).find(x => x.tile); box.insertBefore(b, next ? next.tile.b : null);
+    }
+    const d = pct(s);
+    s.tile.n.textContent = s.name; s.tile.p.textContent = fmt(s.price, 2); s.tile.c.textContent = signed(d, 2) + '%'; s.tile.c.className = cls(d);
+  }
+}
+async function hlInfo(body) {
+  const r = await fetch(HL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
+async function pollIndexes() {
+  try {
+    const [meta, ctx] = await hlInfo({ type: 'metaAndAssetCtxs', dex: 'xyz' });
+    meta.universe.forEach((u, i) => {
+      const s = INDEXES.find(x => x.hl && 'xyz:' + x.hl === u.name); if (!s || !+ctx[i].markPx) return;
+      if (s !== cur || !ready) s.price = +ctx[i].markPx;
+      s.open = +ctx[i].prevDayPx;
+    });
+    paintIndexes(); if (cur && cur.hl) paintHead();
+  } catch (e) { console.error(e); }
+}
+const idxReady = pollIndexes();
+setInterval(pollIndexes, 10000);
 function paintHead() {
   if (!cur) return;
+  $('unit').textContent = cur.market === '지수' ? '' : 'USDT';
   const d = cur.price - cur.open;
   $('price').textContent = fmt(cur.price);
   $('change').textContent = `${signed(d)} (${signed(pct(cur), 2)}%) 24시간`;
   $('change').className = cls(d);
-  $('range').textContent = `24시간 고가 ${fmt(cur.high)} · 저가 ${fmt(cur.low)}`;
+  $('range').textContent = cur.hl ? '' : `24시간 고가 ${fmt(cur.high)} · 저가 ${fmt(cur.low)}`;
   document.title = `${fmt(cur.price)} ${cur.name || cur.code}`;
 }
 
 /* ---------- 봉 데이터 ---------- */
 const toBar = k => ({ t: k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5] });
-const klines = (extra, limit) => api(`klines?symbol=${cur.id}&interval=${tf[0]}&limit=${limit}${extra}`).then(a => a.map(toBar));
+async function hlKlines(extra, limit) {
+  const end = extra ? +extra.split('=')[1] : Date.now();
+  const a = await hlInfo({ type: 'candleSnapshot', req: { coin: 'xyz:' + cur.hl, interval: tf[0], startTime: end - limit * tf[2], endTime: end } });
+  return a.map(k => ({ t: k.t, o: +k.o, h: +k.h, l: +k.l, c: +k.c, v: +k.v }));
+}
+const klines = (extra, limit) => cur.hl ? hlKlines(extra, limit) : api(`klines?symbol=${cur.id}&interval=${tf[0]}&limit=${limit}${extra}`).then(a => a.map(toBar));
 
 function select(s) {
-  if (cur && cur.el) cur.el.b.setAttribute('aria-current', false);
+  for (const x of [cur && cur.el, cur && cur.tile]) if (x) x.b.setAttribute('aria-current', false);
   cur = s; store.set('sym', s.id);
-  if (s.el) s.el.b.setAttribute('aria-current', true);
+  for (const x of [s.el, s.tile]) if (x) x.b.setAttribute('aria-current', true);
   $('name').textContent = s.name || s.code;
-  const sm = document.createElement('small'); sm.textContent = `${s.code} · ${s.market}`; $('name').append(sm);
-  paintHead(); load();
+  const sm = document.createElement('small'); sm.textContent = [s.code, s.market].filter(Boolean).join(' · '); $('name').append(sm);
+  go();
 }
+function go() { paintHead(); marks(); load(); }
+function marks() {
+  for (const b of $('tfs').children) b.setAttribute('aria-pressed', b.dataset.tf === tf[0]);
+  $('note').textContent = cur.hl ? '하이퍼리퀴드 24시간 지수 선물 시세입니다. 공식 지수와 조금 다를 수 있습니다.'
+    : '바이낸스 24시간 주식 무기한 선물 시세(USDT)입니다. 증권거래소 체결가와 조금 다를 수 있습니다.' + (shades() ? ' 옅은 회색은 정규장 외 시간대입니다(공휴일 미반영).' : '');
+}
+
 async function load() {
   const my = ++token;
   ready = false; bars = []; oldest = loadingOld = false; hover = null; dirty = true;
-  $('shadeNote').textContent = shades() ? '옅은 회색은 정규장 외 시간대입니다(공휴일 미반영).' : '';
-  for (const b of $('tfs').children) b.setAttribute('aria-pressed', b.dataset.tf === tf[0]);
   message('차트를 불러오는 중');
   connect();
   try {
@@ -240,7 +296,7 @@ async function loadOlder() {
   try {
     const old = await klines('&endTime=' + (bars[0].t - 1), 1000);
     if (my !== token) return;
-    if (old.length < 1000) oldest = true;
+    if (old.length < (cur.hl ? 1 : 1000)) oldest = true;
     bars = old.concat(bars); view.right += old.length; dirty = true;
   } catch (e) { console.error(e); await new Promise(r => setTimeout(r, 3000)); }
   finally { if (my === token) loadingOld = false; }
@@ -257,13 +313,13 @@ function merge(b) {
 function onPrice() {
   const last = bars[bars.length - 1]; if (!last) return;
   cur.price = last.c; cur.high = Math.max(cur.high, last.c); cur.low = Math.min(cur.low, last.c);
-  paintHead(); paintRow(cur); dirty = true;
+  paintHead(); paintRow(cur); if (cur.hl) paintIndexes(); dirty = true;
 }
 
 /* ---------- 실시간: 웹소켓, 끊기면 3초 간격 조회 ---------- */
 function connect() {
   if (ws) { ws.onclose = ws.onmessage = null; ws.close(); }
-  const my = token, sock = new WebSocket(`${WS}${cur.id.toLowerCase()}@kline_${tf[0]}/!miniTicker@arr`);
+  const my = token, sock = new WebSocket(WS + (cur.market === '지수' ? '' : `${cur.id.toLowerCase()}@kline_${tf[0]}/`) + '!miniTicker@arr');
   let opened = false;
   ws = sock;
   sock.onopen = () => { opened = true; if (ready) refresh(); };
@@ -298,9 +354,9 @@ async function refresh() {
   finally { polling = false; }
 }
 setInterval(() => {
-  const now = Date.now(), wsOk = now - lastMsg < 10000, pollOk = now - lastPoll < 10000, el = $('live');
+  const now = Date.now(), wsUp = now - lastMsg < 10000, wsOk = wsUp && !(cur && cur.hl), pollOk = now - lastPoll < 10000, el = $('live');
   if (cur && !wsOk && ready) refresh();
-  if (cur && !wsOk && ws && ws.readyState === 1 && lastMsg && now - lastMsg > 30000) { lastMsg = now - 10001; connect(); }
+  if (cur && !wsUp && ws && ws.readyState === 1 && lastMsg && now - lastMsg > 30000) { lastMsg = now - 10001; connect(); }
   el.className = wsOk || pollOk ? 'on' : '';
   el.textContent = wsOk ? '실시간' : pollOk ? '3초 간격 갱신' : '연결 끊김, 다시 연결하는 중';
 }, 3000);
@@ -463,7 +519,7 @@ $('latest').onclick = toLatest;
 $('q').oninput = buildList;
 for (const t of TFS) {
   const b = document.createElement('button'); b.textContent = t[1]; b.dataset.tf = t[0];
-  b.onclick = () => { tf = t; store.set('tf', t[0]); if (cur) load(); }; $('tfs').append(b);
+  b.onclick = () => { tf = t; store.set('tf', t[0]); if (cur) go(); }; $('tfs').append(b);
 }
 for (const m of ['전체', '미국', '한국', '기타']) {
   const b = document.createElement('button'); b.textContent = m; b.setAttribute('aria-pressed', m === market);
